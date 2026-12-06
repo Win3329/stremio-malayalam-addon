@@ -4,8 +4,10 @@ const axios = require('axios');
 
 const app = express();
 
+// Enable CORS for all origins (Required by Stremio)
 app.use(cors());
 
+// Terminal logging for debugging
 app.use((req, res, next) => {
   console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
   next();
@@ -16,20 +18,12 @@ const HOST = process.env.RENDER_EXTERNAL_URL || process.env.ADDON_HOST || `http:
 
 const TMDB_KEY = '7b3df6ca1409f8b05ce8f12f6568becc';
 
-// Curated from Filmibeat Malayalam OTT coverage (update as new OTT titles drop)
-const OTT_TITLES = [
-  'Orijinal',
-  'Law and Order',
-  'Melcow Pondicherry',
-  'Valathu Vashathe Kallan',
-  'Lokah Chapter One: Chandra'
-];
-
+// --- STREMIO MANIFEST ---
 const manifest = {
   id: 'org.malayalam.multisource.v1',
-  version: '1.5.0',
+  version: '1.4.0',
   name: 'Malayalam Direct MultiStream',
-  description: 'Malayalam movies, curated OTT releases, ratings, cast, and fast streams.',
+  description: 'Malayalam movies, Malayalam OTT releases, ratings, cast, and fast streams.',
   resources: ['catalog', 'meta', 'stream'],
   types: ['movie'],
   catalogs: [
@@ -60,44 +54,12 @@ const manifest = {
   ]
 };
 
+// --- MANIFEST ENDPOINT ---
 app.get('/manifest.json', (req, res) => {
   res.json(manifest);
 });
 
-async function buildCuratedOttMetas(skip) {
-  const pageTitles = OTT_TITLES.slice(skip, skip + 20);
-  const metas = [];
-
-  for (const title of pageTitles) {
-    try {
-      const searchRes = await axios.get(
-        `https://api.themoviedb.org/3/search/movie?api_key=${TMDB_KEY}&query=${encodeURIComponent(title)}`,
-        { timeout: 3000 }
-      );
-      const candidates = searchRes.data.results || [];
-      const match =
-        candidates.find(m => m.original_language === 'ml' && m.poster_path) ||
-        candidates.find(m => m.original_language === 'ml') ||
-        candidates[0];
-
-      if (match) {
-        const year = match.release_date ? match.release_date.split('-')[0] : '2026';
-        metas.push({
-          id: `tmdb:${match.id}`,
-          type: 'movie',
-          name: match.title || title,
-          releaseInfo: year,
-          poster: match.poster_path ? `https://image.tmdb.org/t/p/w500${match.poster_path}` : ''
-        });
-      }
-    } catch (e) {
-      console.log(`OTT lookup skipped for "${title}": ${e.message}`);
-    }
-  }
-
-  return metas;
-}
-
+// --- PAGINATED CATALOG HANDLER ---
 app.use('/catalog/movie/:id', async (req, res) => {
   const fullPath = req.params.id || '';
 
@@ -105,11 +67,6 @@ app.use('/catalog/movie/:id', async (req, res) => {
   const skipMatch = req.url.match(/skip=(\d+)/);
   if (skipMatch) {
     skip = parseInt(skipMatch[1], 10);
-  }
-
-  if (fullPath.includes('malayalam_ott')) {
-    const metas = await buildCuratedOttMetas(skip);
-    return res.json({ metas });
   }
 
   const page = Math.floor(skip / 20) + 1;
@@ -122,23 +79,38 @@ app.use('/catalog/movie/:id', async (req, res) => {
       url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.lte=2012-12-31&with_runtime.gte=45&sort_by=popularity.desc&page=${page}`;
     } else if (fullPath.includes('popular')) {
       url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.gte=2020-01-01&primary_release_date.lte=${today}&with_runtime.gte=45&sort_by=vote_average.desc&vote_count.gte=10&page=${page}`;
+    } else if (fullPath.includes('malayalam_ott')) {
+      // Reliable Malayalam OTT query: avoids empty results from strict type-4 Indian digital tags
+      url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&watch_region=IN&with_watch_monetization_types=flatrate&primary_release_date.gte=2020-01-01&primary_release_date.lte=${today}&with_runtime.gte=45&sort_by=primary_release_date.desc&page=${page}`;
     } else {
+      // Latest Malayalam (2020+ up to today, >= 45m)
       url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.gte=2020-01-01&primary_release_date.lte=${today}&with_runtime.gte=45&sort_by=primary_release_date.desc&page=${page}`;
     }
 
-    const response = await axios.get(url, { timeout: 5000 });
-    const results = response.data.results || [];
+    let response = await axios.get(url, { timeout: 5000 });
+    let results = response.data.results || [];
+
+    // Fallback if flatrate watch provider filter returns sparse/empty results on deeper pages
+    if (fullPath.includes('malayalam_ott') && results.length === 0) {
+      const fallbackUrl = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.gte=2020-01-01&primary_release_date.lte=${today}&with_runtime.gte=45&sort_by=popularity.desc&page=${page}`;
+      response = await axios.get(fallbackUrl, { timeout: 5000 });
+      results = response.data.results || [];
+    }
 
     const formattedMetas = results.map(item => {
       const releaseDate = item.release_date ? new Date(item.release_date) : null;
       const releaseYear = releaseDate ? releaseDate.getFullYear().toString() : '2026';
+
+      const rawPoster = item.poster_path
+        ? `https://image.tmdb.org/t/p/w500${item.poster_path}`
+        : '';
 
       return {
         id: `tmdb:${item.id}`,
         type: 'movie',
         name: item.title,
         releaseInfo: releaseYear,
-        poster: item.poster_path ? `https://image.tmdb.org/t/p/w500${item.poster_path}` : ''
+        poster: rawPoster
       };
     });
 
@@ -149,6 +121,7 @@ app.use('/catalog/movie/:id', async (req, res) => {
   }
 });
 
+// --- META HANDLER (Rating & Cast) ---
 app.use('/meta/movie/:id', async (req, res) => {
   const rawId = req.params.id || '';
   const tmdbId = rawId.replace('.json', '').replace('tmdb:', '');
@@ -189,6 +162,7 @@ app.use('/meta/movie/:id', async (req, res) => {
   }
 });
 
+// --- STREAM HANDLER ---
 app.use('/stream/movie/:id', async (req, res) => {
   const rawId = req.params.id || '';
   const movieId = rawId.replace('.json', '');
