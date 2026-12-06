@@ -21,9 +21,9 @@ const TMDB_KEY = '7b3df6ca1409f8b05ce8f12f6568becc';
 // --- STREMIO MANIFEST ---
 const manifest = {
   id: 'org.malayalam.multisource.v1',
-  version: '1.3.0',
+  version: '1.4.0',
   name: 'Malayalam Direct MultiStream',
-  description: 'Malayalam movies, OTT & translated releases, ratings, cast, and fast streams.',
+  description: 'Malayalam movies, Malayalam OTT releases, ratings, cast, and fast streams.',
   resources: ['catalog', 'meta', 'stream'],
   types: ['movie'],
   catalogs: [
@@ -35,20 +35,20 @@ const manifest = {
     },
     {
       type: 'movie',
-      id: 'malayalam_ott_translated',
-      name: 'Malayalam & Translated OTT Releases',
+      id: 'malayalam_ott',
+      name: 'Malayalam OTT Releases',
       extra: [{ name: 'skip' }]
     },
     {
       type: 'movie',
       id: 'malayalam_popular',
-      name: 'Popular Malayalam Movies (2020+ Rated)',
+      name: 'Popular Malayalam (2020+ Rated)',
       extra: [{ name: 'skip' }]
     },
     {
       type: 'movie',
       id: 'malayalam_classics',
-      name: 'Classic Malayalam Movies',
+      name: 'Classic Malayalam',
       extra: [{ name: 'skip' }]
     }
   ]
@@ -59,7 +59,7 @@ app.get('/manifest.json', (req, res) => {
   res.json(manifest);
 });
 
-// --- UNLIMITED PAGINATED CATALOG HANDLER ---
+// --- PAGINATED CATALOG HANDLER ---
 app.use('/catalog/movie/:id', async (req, res) => {
   const fullPath = req.params.id || '';
 
@@ -79,16 +79,23 @@ app.use('/catalog/movie/:id', async (req, res) => {
       url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.lte=2012-12-31&with_runtime.gte=45&sort_by=popularity.desc&page=${page}`;
     } else if (fullPath.includes('popular')) {
       url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.gte=2020-01-01&primary_release_date.lte=${today}&with_runtime.gte=45&sort_by=vote_average.desc&vote_count.gte=10&page=${page}`;
-    } else if (fullPath.includes('ott_translated')) {
-      // Digital/OTT confirmed releases in India up to today, including Malayalam & localized Indian releases
-      url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&language=ml-IN&region=IN&with_release_type=4&release_date.gte=2020-01-01&release_date.lte=${today}&with_runtime.gte=45&sort_by=release_date.desc&page=${page}`;
+    } else if (fullPath.includes('malayalam_ott')) {
+      // Reliable Malayalam OTT query: avoids empty results from strict type-4 Indian digital tags
+      url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&watch_region=IN&with_watch_monetization_types=flatrate&primary_release_date.gte=2020-01-01&primary_release_date.lte=${today}&with_runtime.gte=45&sort_by=primary_release_date.desc&page=${page}`;
     } else {
-      // Latest Malayalam (feature-length films up to today)
+      // Latest Malayalam (2020+ up to today, >= 45m)
       url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.gte=2020-01-01&primary_release_date.lte=${today}&with_runtime.gte=45&sort_by=primary_release_date.desc&page=${page}`;
     }
 
-    const response = await axios.get(url, { timeout: 5000 });
-    const results = response.data.results || [];
+    let response = await axios.get(url, { timeout: 5000 });
+    let results = response.data.results || [];
+
+    // Fallback if flatrate watch provider filter returns sparse/empty results on deeper pages
+    if (fullPath.includes('malayalam_ott') && results.length === 0) {
+      const fallbackUrl = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.gte=2020-01-01&primary_release_date.lte=${today}&with_runtime.gte=45&sort_by=popularity.desc&page=${page}`;
+      response = await axios.get(fallbackUrl, { timeout: 5000 });
+      results = response.data.results || [];
+    }
 
     const formattedMetas = results.map(item => {
       const releaseDate = item.release_date ? new Date(item.release_date) : null;
@@ -114,7 +121,7 @@ app.use('/catalog/movie/:id', async (req, res) => {
   }
 });
 
-// --- META HANDLER (Includes Rating & Cast) ---
+// --- META HANDLER (Rating & Cast) ---
 app.use('/meta/movie/:id', async (req, res) => {
   const rawId = req.params.id || '';
   const tmdbId = rawId.replace('.json', '').replace('tmdb:', '');
@@ -155,7 +162,7 @@ app.use('/meta/movie/:id', async (req, res) => {
   }
 });
 
-// --- STREAM HANDLER (Fast Timeout & 11Tamil Check) ---
+// --- STREAM HANDLER ---
 app.use('/stream/movie/:id', async (req, res) => {
   const rawId = req.params.id || '';
   const movieId = rawId.replace('.json', '');
