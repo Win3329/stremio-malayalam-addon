@@ -21,16 +21,22 @@ const TMDB_KEY = '7b3df6ca1409f8b05ce8f12f6568becc';
 // --- STREMIO MANIFEST ---
 const manifest = {
   id: 'org.malayalam.multisource.v1',
-  version: '1.2.0',
+  version: '1.3.0',
   name: 'Malayalam Direct MultiStream',
-  description: 'Clean Malayalam movies with ratings, cast, and fast 11Tamil/HDHub streams.',
+  description: 'Malayalam movies, OTT & translated releases, ratings, cast, and fast streams.',
   resources: ['catalog', 'meta', 'stream'],
   types: ['movie'],
   catalogs: [
     {
       type: 'movie',
       id: 'malayalam_recently_added',
-      name: 'Recently Added Malayalam',
+      name: 'Latest Malayalam',
+      extra: [{ name: 'skip' }]
+    },
+    {
+      type: 'movie',
+      id: 'malayalam_ott_translated',
+      name: 'Malayalam & Translated OTT Releases',
       extra: [{ name: 'skip' }]
     },
     {
@@ -56,7 +62,7 @@ app.get('/manifest.json', (req, res) => {
 // --- UNLIMITED PAGINATED CATALOG HANDLER ---
 app.use('/catalog/movie/:id', async (req, res) => {
   const fullPath = req.params.id || '';
-  
+
   let skip = 0;
   const skipMatch = req.url.match(/skip=(\d+)/);
   if (skipMatch) {
@@ -70,13 +76,14 @@ app.use('/catalog/movie/:id', async (req, res) => {
     let url = '';
 
     if (fullPath.includes('classics')) {
-      // Classics: older Malayalam movies (runtime >= 45m to exclude shorts)
       url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.lte=2012-12-31&with_runtime.gte=45&sort_by=popularity.desc&page=${page}`;
     } else if (fullPath.includes('popular')) {
-      // Popular Tab: 2020+, rated, runtime >= 45m
       url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.gte=2020-01-01&primary_release_date.lte=${today}&with_runtime.gte=45&sort_by=vote_average.desc&vote_count.gte=10&page=${page}`;
+    } else if (fullPath.includes('ott_translated')) {
+      // Digital/OTT confirmed releases in India up to today, including Malayalam & localized Indian releases
+      url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&language=ml-IN&region=IN&with_release_type=4&release_date.gte=2020-01-01&release_date.lte=${today}&with_runtime.gte=45&sort_by=release_date.desc&page=${page}`;
     } else {
-      // Recently Added: 2020+, newest first, runtime >= 45m
+      // Latest Malayalam (feature-length films up to today)
       url = `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_KEY}&with_original_language=ml&primary_release_date.gte=2020-01-01&primary_release_date.lte=${today}&with_runtime.gte=45&sort_by=primary_release_date.desc&page=${page}`;
     }
 
@@ -86,9 +93,9 @@ app.use('/catalog/movie/:id', async (req, res) => {
     const formattedMetas = results.map(item => {
       const releaseDate = item.release_date ? new Date(item.release_date) : null;
       const releaseYear = releaseDate ? releaseDate.getFullYear().toString() : '2026';
-      
-      const rawPoster = item.poster_path 
-        ? `https://image.tmdb.org/t/p/w500${item.poster_path}` 
+
+      const rawPoster = item.poster_path
+        ? `https://image.tmdb.org/t/p/w500${item.poster_path}`
         : '';
 
       return {
@@ -107,18 +114,20 @@ app.use('/catalog/movie/:id', async (req, res) => {
   }
 });
 
-// --- META HANDLER (Optimized for Ratings & Cast) ---
+// --- META HANDLER (Includes Rating & Cast) ---
 app.use('/meta/movie/:id', async (req, res) => {
   const rawId = req.params.id || '';
   const tmdbId = rawId.replace('.json', '').replace('tmdb:', '');
 
   try {
-    const tmdbRes = await axios.get(`https://api.themoviedb.org/3/movie/${tmdbId}?api_key=${TMDB_KEY}&append_to_response=credits`, { timeout: 4000 });
+    const tmdbRes = await axios.get(
+      `https://api.themoviedb.org/3/movie/${tmdbId}?api_key=${TMDB_KEY}&append_to_response=credits`,
+      { timeout: 4000 }
+    );
     const movie = tmdbRes.data;
 
-    // Extract top cast members
-    const castMembers = movie.credits && movie.credits.cast 
-      ? movie.credits.cast.slice(0, 5).map(actor => actor.name) 
+    const castMembers = movie.credits && movie.credits.cast
+      ? movie.credits.cast.slice(0, 5).map(actor => actor.name)
       : [];
 
     res.json({
@@ -158,7 +167,10 @@ app.use('/stream/movie/:id', async (req, res) => {
 
     if (movieId.startsWith('tmdb:')) {
       const tmdbId = movieId.replace('tmdb:', '');
-      const tmdbRes = await axios.get(`https://api.themoviedb.org/3/movie/${tmdbId}?api_key=${TMDB_KEY}`, { timeout: 3000 });
+      const tmdbRes = await axios.get(
+        `https://api.themoviedb.org/3/movie/${tmdbId}?api_key=${TMDB_KEY}`,
+        { timeout: 3000 }
+      );
       if (tmdbRes.data) {
         if (tmdbRes.data.imdb_id) {
           imdbId = tmdbRes.data.imdb_id;
@@ -169,7 +181,6 @@ app.use('/stream/movie/:id', async (req, res) => {
       }
     }
 
-    // Fast Scraper request with a strict 2-second timeout to prevent loading lags
     try {
       const hdhubUrl = `https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjIxNjBwLDEwODBwLDcyMHAiLCJzb3J0IjoiZGVzYyJ9/stream/movie/${imdbId}.json`;
       const hdhubRes = await axios.get(hdhubUrl, { timeout: 2000 });
@@ -179,12 +190,10 @@ app.use('/stream/movie/:id', async (req, res) => {
     } catch (e) {
       console.log('HDHub scraper query skipped/timed out.');
     }
-
   } catch (err) {
     console.error('Stream Handler Error:', err.message);
   }
 
-  // Fallback search link for HDHub4u
   if (streams.length === 0) {
     streams.push({
       name: 'HDHub Search',
@@ -193,10 +202,9 @@ app.use('/stream/movie/:id', async (req, res) => {
     });
   }
 
-  // Direct check link for 11Tamil / 1TamilMV availability
   streams.push({
     name: '11Tamil / TamilMV',
-    title: `Check Availability on 11Tamil (1TamilMV)`,
+    title: 'Check Availability on 11Tamil (1TamilMV)',
     externalUrl: `https://www.1tamilmv.com.in/?s=${encodeURIComponent(movieTitle)}`
   });
 
